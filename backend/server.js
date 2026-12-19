@@ -159,6 +159,8 @@ app.post("/api/improve-prompt", async (req, res) => {
   if (!raw) return res.status(400).json({ error: "Escreva uma ideia antes de melhorar." });
   const styleLabels = { anime: "2D Japanese anime/manga illustration", photorealistic: "photorealistic live-action photography", realistic: "realistic digital portrait illustration", "semi-realistic": "semi-realistic digital character illustration", "3d": "stylized 3D animated character render", cartoon: "2D cartoon illustration", illustration: "2D digital illustration", painting: "traditional fine-art painting", comic: "Western comic-book illustration", pixel: "pixel art", watercolor: "watercolor painting", fantasy: "painted fantasy concept art" };
   const requestedStyle = styleLabels[clean(req.body?.style, 40)] || styleLabels.anime;
+  const framingLabels = { full: "full-body, head-to-toe character illustration", half: "waist-up character illustration", portrait: "close-up head-and-shoulders portrait" };
+  const requestedFraming = framingLabels[clean(req.body?.framing, 20)] || framingLabels.full;
   const system = kind === "image"
     ? "You are an expert art director and image-prompt engineer. Rewrite the user's idea into a detailed English image-generation prompt. The REQUIRED and dominant visual style is: " + requestedStyle + ". Preserve all requested character traits, clothing, action, setting and composition. Never change the requested medium or style. For anime/manga specifically, describe unmistakable hand-drawn 2D Japanese anime art: clean ink lineart, stylized anime facial proportions, expressive illustrated eyes, cel shading and drawn backgrounds. Do not use photography vocabulary such as lens, DSLR, camera, photographic bokeh or photorealistic skin; reinterpret lighting and depth as illustrated techniques. Keep cinematic framing if requested, but make it clearly an illustration. Do not add conflicting styles or invent details. Return only the final prompt in English."
     : "Você é editor e engenheiro de prompts. Melhore o texto do usuário para ficar claro, natural, completo e bem estruturado, preservando intenção, tom, personalidade e todos os detalhes importantes. Não invente fatos nem mude o sentido. Retorne somente a versão revisada, sem introdução ou explicações.";
@@ -257,6 +259,12 @@ app.post("/api/generate-image", async (req, res) => {
     }
   };
   const selectedStyle = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
+  const framingMap = {
+    full: "FULL-BODY COMPOSITION: show the entire character from the top of the head to the soles of both feet. Both feet must be fully visible. Keep the whole figure inside the frame with comfortable space above the head and below the feet. Show the complete outfit, legs, arms, hands and footwear. The character should occupy most of the vertical frame. Do NOT crop at the face, shoulders, chest, waist, knees or ankles. This is NOT a portrait, NOT a headshot and NOT a medium shot.",
+    half: "WAIST-UP COMPOSITION: show the character from the waist up, including head, torso, arms and hands where possible. Do not use a face-only close-up.",
+    portrait: "PORTRAIT COMPOSITION: show a close-up head-and-shoulders portrait."
+  };
+  const framing = framingMap[clean(req.body?.framing, 20)] || framingMap.full;
   const style = selectedStyle.label;
   if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
 
@@ -266,7 +274,7 @@ app.post("/api/generate-image", async (req, res) => {
     return res.status(429).json({ error: "Você atingiu o limite diário de " + DAILY_IMAGE_LIMIT + " imagens. Tente novamente amanhã.", quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: 0 } });
   }
 
-  const fullPrompt = "IMPORTANT: THE SELECTED ART STYLE OVERRIDES ANY CONFLICTING STYLE WORDS IN THE DESCRIPTION.\n" + selectedStyle.directive + "\nCharacter description (preserve the character identity, appearance, clothing, pose and setting): " + prompt + "\n\nSTYLE LOCK: " + selectedStyle.label + ".\nAVOID THESE STYLES AND FEATURES: " + selectedStyle.avoid + ". Do not blend styles. The requested art style must be obvious at first glance.";
+  const fullPrompt = "IMPORTANT: THE SELECTED ART STYLE AND FRAMING OVERRIDE ANY CONFLICTING WORDS IN THE DESCRIPTION.\n" + selectedStyle.directive + "\n" + framing + "\nCharacter description (preserve the character identity, appearance, clothing, pose and setting): " + prompt + "\n\nFRAMING LOCK: " + framing + "\nSTYLE LOCK: " + selectedStyle.label + ".\nAVOID THESE STYLES AND FEATURES: " + selectedStyle.avoid + ". Do not blend styles. The requested art style must be obvious at first glance.";
   const failures = [];
   try {
     let imageData, mimeType = "image/jpeg", model = "", provider = "";
