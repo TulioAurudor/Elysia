@@ -30,25 +30,36 @@ const availableProviders = () => [
 ].filter(Boolean);
 
 async function askGemini(messages, system) {
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-  const contents = messages.map(m => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content }]
-  }));
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
+  const model = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+  const conversation = messages.map(m =>
+    `${m.role === "assistant" ? "Personagem" : "Usuário"}: ${m.content}`
+  ).join("\n\n");
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": process.env.GEMINI_API_KEY
+    },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents,
-      generationConfig: { temperature: 0.9, maxOutputTokens: 900 }
+      model,
+      system_instruction: system,
+      input: conversation,
+      store: false,
+      generation_config: { temperature: 0.9, max_output_tokens: 900 }
     }),
-    signal: AbortSignal.timeout(30000)
+    signal: AbortSignal.timeout(45000)
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error?.message || `Gemini HTTP ${response.status}`);
-  const answer = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
-  if (!answer) throw new Error("Gemini retornou uma resposta vazia.");
+  if (!response.ok) throw new Error(data.error?.message || `Gemini Interactions HTTP ${response.status}`);
+
+  const answer = (data.steps || [])
+    .filter(step => step.type === "model_output" || step.type === "text")
+    .flatMap(step => step.content || [])
+    .map(part => part.text || "")
+    .join("")
+    .trim() || data.output_text?.trim();
+
+  if (!answer) throw new Error("Gemini Interactions retornou uma resposta vazia.");
   return answer;
 }
 
