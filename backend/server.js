@@ -151,5 +151,56 @@ app.post("/api/chat", async (req, res) => {
   return res.status(502).json({ error: "Os provedores de IA não responderam. Tente novamente em instantes." });
 });
 
+
+app.post("/api/improve-prompt", async (req, res) => {
+  const kind = req.body?.kind === "image" ? "image" : "writing";
+  const raw = clean(req.body?.prompt, 5000).trim();
+  if (!raw) return res.status(400).json({ error: "Escreva uma ideia antes de melhorar." });
+  const system = kind === "image"
+    ? "Você é diretor de arte e especialista em prompts de geração de imagens. Transforme a ideia do usuário em um prompt visual completo, claro e específico, em inglês, pronto para um modelo de geração de imagens. Preserve a intenção original. Inclua sujeito, aparência, pose, roupas, cenário, composição, iluminação, paleta, estilo e enquadramento quando fizer sentido. Evite contradições, texto acidental na imagem e detalhes inventados que mudem a ideia. Retorne somente o prompt final, sem explicações."
+    : "Você é editor e engenheiro de prompts. Melhore o texto do usuário para ficar claro, natural, completo e bem estruturado, preservando intenção, tom, personalidade e todos os detalhes importantes. Não invente fatos nem mude o sentido. Retorne somente a versão revisada, sem introdução ou explicações.";
+  const providers = availableProviders();
+  if (!providers.length) return res.status(503).json({ error: "Configure um provedor de IA no servidor." });
+  const messages = [{ role: "user", content: raw }];
+  const errors = [];
+  for (const provider of providers) {
+    try {
+      const result = provider === "gemini" ? await askGemini(messages, system) : await askCompatible(provider, messages, system);
+      return res.json({ prompt: result.trim(), provider });
+    } catch (error) { errors.push(clean(error.message, 140)); }
+  }
+  return res.status(502).json({ error: "Não foi possível melhorar o prompt agora. " + errors.join(" | ") });
+});
+
+app.post("/api/generate-image", async (req, res) => {
+  const prompt = clean(req.body?.prompt, 4500).trim();
+  if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "A criação de imagens precisa de uma chave Gemini configurada no servidor." });
+  try {
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY,
+        "Api-Revision": "2026-05-20"
+      },
+      body: JSON.stringify({
+        model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
+        input: [{ type: "text", text: "Create a polished character portrait for an AI roleplay character. " + prompt }],
+        response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
+      }),
+      signal: AbortSignal.timeout(90000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
+    const image = data.output_image;
+    if (!image?.data) throw new Error("O modelo não retornou uma imagem. Tente outro prompt.");
+    return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3" });
+  } catch (error) {
+    console.error("Image generation failed:", clean(error.message, 300));
+    return res.status(502).json({ error: clean(error.message, 260) || "Falha ao gerar imagem." });
+  }
+});
+
 const port = process.env.PORT || 10000;
 app.listen(port, "0.0.0.0", () => console.log(`ELYSIA API listening on ${port}`));
