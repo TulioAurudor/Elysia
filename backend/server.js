@@ -176,7 +176,7 @@ app.post("/api/improve-prompt", async (req, res) => {
 const imageUsage = new Map();
 const DAILY_IMAGE_LIMIT = Math.max(1, Number.parseInt(process.env.DAILY_IMAGE_LIMIT || "10", 10) || 10);
 function imageUsageFor(ip) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date());
   let record = imageUsage.get(ip);
   if (!record || record.day !== today) {
     record = { day: today, count: 0 };
