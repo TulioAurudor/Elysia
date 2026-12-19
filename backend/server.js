@@ -22,8 +22,25 @@ app.use((req, res, next) => {
 });
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "elysia-api" }));
+app.get("/api/providers/status", (_req, res) => {
+  const values = [process.env.POLLINATIONS_API_KEY, process.env.POLLINATIONS_SECRET_KEY, process.env.POLLINATIONS_ID]
+    .map(value => String(value || "").trim()).filter(Boolean);
+  const secret = getPollinationsSecret();
+  res.json({
+    gemini: Boolean(process.env.GEMINI_API_KEY),
+    groq: Boolean(process.env.GROQ_API_KEY),
+    openrouter: Boolean(process.env.OPENROUTER_API_KEY),
+    pollinations: { configured: Boolean(secret), keyType: secret ? "secret" : (values.some(value => value.startsWith("pk_")) ? "app_key_requires_oauth" : "not_configured"), fallbackAvailable: true }
+  });
+});
 
 const clean = (value, max = 4000) => String(value ?? "").slice(0, max);
+// Pollinations aceita nomes alternativos de variável, mas geração autenticada exige chave secreta sk_.
+function getPollinationsSecret() {
+  const candidates = [process.env.POLLINATIONS_API_KEY, process.env.POLLINATIONS_SECRET_KEY, process.env.POLLINATIONS_ID]
+    .map(value => String(value || "").trim()).filter(Boolean);
+  return candidates.find(value => value.startsWith("sk_")) || "";
+}
 const availableProviders = () => [
   process.env.GEMINI_API_KEY && "gemini",
   process.env.GROQ_API_KEY && "groq",
@@ -307,13 +324,14 @@ app.post("/api/generate-image", async (req, res) => {
     }
 
     if (!imageData) {
-      const hasPollinationsKey = Boolean(process.env.POLLINATIONS_API_KEY);
+      const pollinationsSecret = getPollinationsSecret();
+      const hasPollinationsKey = Boolean(pollinationsSecret);
       const seed = Math.floor(Math.random() * 2147483647);
       const imageUrl = hasPollinationsKey
         ? `https://gen.pollinations.ai/image/${encodeURIComponent(fullPrompt)}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=576&height=768&seed=${seed}`
         : `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=576&height=768&nologo=true&seed=${seed}`;
       const response = await fetch(imageUrl, {
-        headers: hasPollinationsKey ? { "Authorization": `Bearer ${process.env.POLLINATIONS_API_KEY}` } : {},
+        headers: hasPollinationsKey ? { "Authorization": `Bearer ${pollinationsSecret}` } : {},
         signal: AbortSignal.timeout(120000)
       });
       if (!response.ok) {
