@@ -174,6 +174,8 @@ app.post("/api/improve-prompt", async (req, res) => {
 
 app.post("/api/generate-image", async (req, res) => {
   const prompt = clean(req.body?.prompt, 4500).trim();
+  const styleMap = { anime: "Japanese anime and manga character art", photorealistic: "photorealistic live-action portrait photography", realistic: "natural realistic digital portrait", "semi-realistic": "semi-realistic digital character illustration", "3d": "high-quality stylized 3D animated character render", cartoon: "expressive cartoon character illustration", illustration: "polished digital character illustration", painting: "traditional fine-art painting", comic: "graphic novel and comic-book art", pixel: "pixel art character portrait", watercolor: "delicate watercolor illustration", fantasy: "cinematic fantasy concept art" };
+  const style = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
   if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "A criação de imagens precisa de uma chave Gemini configurada no servidor." });
   try {
@@ -186,16 +188,20 @@ app.post("/api/generate-image", async (req, res) => {
       },
       body: JSON.stringify({
         model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
-        input: [{ type: "text", text: "Create a polished character portrait for an AI roleplay character. " + prompt }],
+        input: [{ type: "text", text: "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt }],
+        generation_config: { thinking_level: "minimal" },
         response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
       }),
       signal: AbortSignal.timeout(90000)
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
-    const image = data.output_image;
-    if (!image?.data) throw new Error("O modelo não retornou uma imagem. Tente outro prompt.");
-    return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3" });
+    const image = data.output_image || (data.steps || []).flatMap(step => step.content || []).find(part => part.type === "image" || String(part.mime_type || "").startsWith("image/")) || (data.steps || []).flatMap(step => step.content || []).find(part => part.data && part.mime_type);
+    if (!image?.data) {
+      const reason = data.error?.message || data.status || data.finish_reason || "O provedor não retornou conteúdo de imagem.";
+      throw new Error("A geração terminou sem uma imagem: " + clean(reason, 220));
+    }
+    return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: data.model || process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3" });
   } catch (error) {
     console.error("Image generation failed:", clean(error.message, 300));
     return res.status(502).json({ error: clean(error.message, 260) || "Falha ao gerar imagem." });
