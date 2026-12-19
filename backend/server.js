@@ -172,73 +172,96 @@ app.post("/api/improve-prompt", async (req, res) => {
   return res.status(502).json({ error: "Não foi possível melhorar o prompt agora. " + errors.join(" | ") });
 });
 
+const imageUsage = new Map();
+const DAILY_IMAGE_LIMIT = Math.max(1, Number.parseInt(process.env.DAILY_IMAGE_LIMIT || "10", 10) || 10);
+function imageUsageFor(ip) {
+  const today = new Date().toISOString().slice(0, 10);
+  let record = imageUsage.get(ip);
+  if (!record || record.day !== today) {
+    record = { day: today, count: 0 };
+    imageUsage.set(ip, record);
+  }
+  return record;
+}
+
+app.get("/api/image-quota", (req, res) => {
+  const record = imageUsageFor(req.ip || req.socket.remoteAddress || "unknown");
+  res.json({ used: record.count, limit: DAILY_IMAGE_LIMIT, remaining: Math.max(0, DAILY_IMAGE_LIMIT - record.count), resetAt: new Date(Date.now() + (86400000 - (Date.now() % 86400000))).toISOString() });
+});
+
 app.post("/api/generate-image", async (req, res) => {
   const prompt = clean(req.body?.prompt, 4500).trim();
   const styleMap = { anime: "Japanese anime and manga character art", photorealistic: "photorealistic live-action portrait photography", realistic: "natural realistic digital portrait", "semi-realistic": "semi-realistic digital character illustration", "3d": "high-quality stylized 3D animated character render", cartoon: "expressive cartoon character illustration", illustration: "polished digital character illustration", painting: "traditional fine-art painting", comic: "graphic novel and comic-book art", pixel: "pixel art character portrait", watercolor: "delicate watercolor illustration", fantasy: "cinematic fantasy concept art" };
   const style = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
   if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
 
-  const fullPrompt = "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt;
-  const failures = [];
-
-  // 1) Tenta Gemini quando configurado.
-  if (process.env.GEMINI_API_KEY) {
-    try {
-      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": process.env.GEMINI_API_KEY,
-          "Api-Revision": "2026-05-20"
-        },
-        body: JSON.stringify({
-          model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
-          input: [{ type: "text", text: fullPrompt }],
-          generation_config: { thinking_level: "minimal" },
-          response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
-        }),
-        signal: AbortSignal.timeout(90000)
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
-      const image = data.output_image || (data.steps || []).flatMap(step => step.content || []).find(part => part.type === "image" || String(part.mime_type || "").startsWith("image/")) || (data.steps || []).flatMap(step => step.content || []).find(part => part.data && part.mime_type);
-      if (!image?.data) throw new Error("O Gemini terminou sem retornar uma imagem.");
-      return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: data.model || process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3", provider: "gemini" });
-    } catch (error) {
-      failures.push("Gemini: " + clean(error.message, 220));
-      console.warn("Gemini image unavailable; trying Pollinations fallback:", clean(error.message, 180));
-    }
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  const usage = imageUsageFor(ip);
+  if (usage.count >= DAILY_IMAGE_LIMIT) {
+    return res.status(429).json({ error: "Você atingiu o limite diário de " + DAILY_IMAGE_LIMIT + " imagens. Tente novamente amanhã.", quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: 0 } });
   }
 
-  // 2) Fallback gratuito sem chave: Pollinations Classic (limite compartilhado de 1 imagem/45s por IP).
-  // Se POLLINATIONS_API_KEY estiver configurada, usa a API autenticada em vez do endpoint Classic.
+  const fullPrompt = "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt;
+  const failures = [];
   try {
-    const encodedPrompt = encodeURIComponent(fullPrompt);
-    const hasPollinationsKey = Boolean(process.env.POLLINATIONS_API_KEY);
-    const imageUrl = hasPollinationsKey
-      ? `https://gen.pollinations.ai/image/${encodedPrompt}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=576&height=768`
-      : `https://image.pollinations.ai/prompt/${encodedPrompt}?width=576&height=768&nologo=true`;
-    const headers = hasPollinationsKey ? { "Authorization": `Bearer ${process.env.POLLINATIONS_API_KEY}` } : {};
-    const response = await fetch(imageUrl, { headers, signal: AbortSignal.timeout(120000) });
-    if (!response.ok) {
-      const details = await response.text().catch(() => "");
-      throw new Error(`Pollinations HTTP ${response.status}: ${clean(details, 180)}`);
+    let imageData, mimeType = "image/jpeg", model = "", provider = "";
+
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY, "Api-Revision": "2026-05-20" },
+          body: JSON.stringify({
+            model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
+            input: [{ type: "text", text: fullPrompt }],
+            generation_config: { thinking_level: "minimal" },
+            response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
+          }),
+          signal: AbortSignal.timeout(90000)
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
+        const image = data.output_image || (data.steps || []).flatMap(step => step.content || []).find(part => part.type === "image" || String(part.mime_type || "").startsWith("image/")) || (data.steps || []).flatMap(step => step.content || []).find(part => part.data && part.mime_type);
+        if (!image?.data) throw new Error("O Gemini terminou sem retornar uma imagem.");
+        imageData = image.data;
+        mimeType = image.mime_type || "image/jpeg";
+        model = data.model || process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3";
+        provider = "gemini";
+      } catch (error) {
+        failures.push("Gemini: " + clean(error.message, 180));
+        console.warn("Gemini image unavailable; trying Pollinations fallback:", clean(error.message, 150));
+      }
     }
-    const mimeType = response.headers.get("content-type")?.split(";")[0] || "image/jpeg";
-    if (!mimeType.startsWith("image/")) {
-      const details = await response.text().catch(() => "");
-      throw new Error("Pollinations não retornou uma imagem: " + clean(details, 180));
+
+    if (!imageData) {
+      const hasPollinationsKey = Boolean(process.env.POLLINATIONS_API_KEY);
+      const seed = Math.floor(Math.random() * 2147483647);
+      const imageUrl = hasPollinationsKey
+        ? `https://gen.pollinations.ai/image/${encodeURIComponent(fullPrompt)}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=576&height=768&seed=${seed}`
+        : `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=576&height=768&nologo=true&seed=${seed}`;
+      const response = await fetch(imageUrl, {
+        headers: hasPollinationsKey ? { "Authorization": `Bearer ${process.env.POLLINATIONS_API_KEY}` } : {},
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!response.ok) {
+        const details = await response.text().catch(() => "");
+        throw new Error(`Pollinations HTTP ${response.status}: ${clean(details, 180)}`);
+      }
+      mimeType = response.headers.get("content-type")?.split(";")[0] || "image/jpeg";
+      if (!mimeType.startsWith("image/")) throw new Error("Pollinations não retornou um arquivo de imagem.");
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length) throw new Error("Pollinations retornou uma imagem vazia.");
+      imageData = bytes.toString("base64");
+      model = hasPollinationsKey ? (process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo") : "Pollinations Classic";
+      provider = "pollinations";
     }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (!bytes.length) throw new Error("Pollinations retornou uma imagem vazia.");
-    return res.json({ image: bytes.toString("base64"), mimeType, model: hasPollinationsKey ? (process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo") : "Pollinations Classic / Sana", provider: "pollinations" });
+
+    usage.count += 1;
+    return res.json({ image: imageData, mimeType, model, provider, quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: Math.max(0, DAILY_IMAGE_LIMIT - usage.count) } });
   } catch (error) {
     failures.push("Pollinations: " + clean(error.message, 220));
     console.error("Image generation failed:", failures.join(" | "));
-    return res.status(502).json({
-      error: "Não foi possível gerar a imagem. " + failures.join(" | "),
-      setup: process.env.POLLINATIONS_API_KEY ? undefined : "O serviço gratuito pode limitar a geração a uma imagem a cada 45 segundos por IP. Para mais disponibilidade, configure POLLINATIONS_API_KEY no Render."
-    });
+    return res.status(502).json({ error: "Não foi possível gerar a imagem. " + failures.join(" | "), quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: Math.max(0, DAILY_IMAGE_LIMIT - usage.count) } });
   }
 });
 
