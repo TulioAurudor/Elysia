@@ -177,34 +177,68 @@ app.post("/api/generate-image", async (req, res) => {
   const styleMap = { anime: "Japanese anime and manga character art", photorealistic: "photorealistic live-action portrait photography", realistic: "natural realistic digital portrait", "semi-realistic": "semi-realistic digital character illustration", "3d": "high-quality stylized 3D animated character render", cartoon: "expressive cartoon character illustration", illustration: "polished digital character illustration", painting: "traditional fine-art painting", comic: "graphic novel and comic-book art", pixel: "pixel art character portrait", watercolor: "delicate watercolor illustration", fantasy: "cinematic fantasy concept art" };
   const style = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
   if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
-  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "A criação de imagens precisa de uma chave Gemini configurada no servidor." });
-  try {
-    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY,
-        "Api-Revision": "2026-05-20"
-      },
-      body: JSON.stringify({
-        model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
-        input: [{ type: "text", text: "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt }],
-        generation_config: { thinking_level: "minimal" },
-        response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
-      }),
-      signal: AbortSignal.timeout(90000)
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
-    const image = data.output_image || (data.steps || []).flatMap(step => step.content || []).find(part => part.type === "image" || String(part.mime_type || "").startsWith("image/")) || (data.steps || []).flatMap(step => step.content || []).find(part => part.data && part.mime_type);
-    if (!image?.data) {
-      const reason = data.error?.message || data.status || data.finish_reason || "O provedor não retornou conteúdo de imagem.";
-      throw new Error("A geração terminou sem uma imagem: " + clean(reason, 220));
+
+  const fullPrompt = "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt;
+  const failures = [];
+
+  // 1) Tenta Gemini quando configurado.
+  if (process.env.GEMINI_API_KEY) {
+    try {
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+          "Api-Revision": "2026-05-20"
+        },
+        body: JSON.stringify({
+          model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
+          input: [{ type: "text", text: fullPrompt }],
+          generation_config: { thinking_level: "minimal" },
+          response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
+        }),
+        signal: AbortSignal.timeout(90000)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error?.message || `Gemini image API HTTP ${response.status}`);
+      const image = data.output_image || (data.steps || []).flatMap(step => step.content || []).find(part => part.type === "image" || String(part.mime_type || "").startsWith("image/")) || (data.steps || []).flatMap(step => step.content || []).find(part => part.data && part.mime_type);
+      if (!image?.data) throw new Error("O Gemini terminou sem retornar uma imagem.");
+      return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: data.model || process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3", provider: "gemini" });
+    } catch (error) {
+      failures.push("Gemini: " + clean(error.message, 220));
+      console.warn("Gemini image unavailable; trying Pollinations fallback:", clean(error.message, 180));
     }
-    return res.json({ image: image.data, mimeType: image.mime_type || "image/jpeg", model: data.model || process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3" });
+  }
+
+  // 2) Fallback gratuito sem chave: Pollinations Classic (limite compartilhado de 1 imagem/45s por IP).
+  // Se POLLINATIONS_API_KEY estiver configurada, usa a API autenticada em vez do endpoint Classic.
+  try {
+    const encodedPrompt = encodeURIComponent(fullPrompt);
+    const hasPollinationsKey = Boolean(process.env.POLLINATIONS_API_KEY);
+    const imageUrl = hasPollinationsKey
+      ? `https://gen.pollinations.ai/image/${encodedPrompt}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=576&height=768`
+      : `https://image.pollinations.ai/prompt/${encodedPrompt}?width=576&height=768&nologo=true`;
+    const headers = hasPollinationsKey ? { "Authorization": `Bearer ${process.env.POLLINATIONS_API_KEY}` } : {};
+    const response = await fetch(imageUrl, { headers, signal: AbortSignal.timeout(120000) });
+    if (!response.ok) {
+      const details = await response.text().catch(() => "");
+      throw new Error(`Pollinations HTTP ${response.status}: ${clean(details, 180)}`);
+    }
+    const mimeType = response.headers.get("content-type")?.split(";")[0] || "image/jpeg";
+    if (!mimeType.startsWith("image/")) {
+      const details = await response.text().catch(() => "");
+      throw new Error("Pollinations não retornou uma imagem: " + clean(details, 180));
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) throw new Error("Pollinations retornou uma imagem vazia.");
+    return res.json({ image: bytes.toString("base64"), mimeType, model: hasPollinationsKey ? (process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo") : "Pollinations Classic / Sana", provider: "pollinations" });
   } catch (error) {
-    console.error("Image generation failed:", clean(error.message, 300));
-    return res.status(502).json({ error: clean(error.message, 260) || "Falha ao gerar imagem." });
+    failures.push("Pollinations: " + clean(error.message, 220));
+    console.error("Image generation failed:", failures.join(" | "));
+    return res.status(502).json({
+      error: "Não foi possível gerar a imagem. " + failures.join(" | "),
+      setup: process.env.POLLINATIONS_API_KEY ? undefined : "O serviço gratuito pode limitar a geração a uma imagem a cada 45 segundos por IP. Para mais disponibilidade, configure POLLINATIONS_API_KEY no Render."
+    });
   }
 });
 
