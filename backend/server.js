@@ -179,7 +179,7 @@ app.post("/api/improve-prompt", async (req, res) => {
   const framingLabels = { full: "full-body, head-to-toe character illustration", half: "waist-up character illustration", portrait: "close-up head-and-shoulders portrait" };
   const requestedFraming = framingLabels[clean(req.body?.framing, 20)] || framingLabels.full;
   const system = kind === "image"
-    ? "You are an expert art director and image-prompt engineer. Rewrite the user's idea into a detailed English image-generation prompt. The REQUIRED and dominant visual style is: " + requestedStyle + ". Preserve all requested character traits, clothing, action, setting and composition. Never change the requested medium or style. For anime/manga specifically, describe unmistakable hand-drawn 2D Japanese anime art: clean ink lineart, stylized anime facial proportions, expressive illustrated eyes, cel shading and drawn backgrounds. Do not use photography vocabulary such as lens, DSLR, camera, photographic bokeh or photorealistic skin; reinterpret lighting and depth as illustrated techniques. Keep cinematic framing if requested, but make it clearly an illustration. Do not add conflicting styles or invent details. Return only the final prompt in English."
+    ? "You are an expert art director and image-prompt engineer. Rewrite the user's idea into a detailed English image-generation prompt. REQUIRED dominant visual style: " + requestedStyle + ". REQUIRED composition: " + requestedFraming + ". This framing is mandatory and must be stated at the beginning and end of the prompt. For full-body, require a distant full-figure view with the entire character visible from head to both shoes, legs and feet fully inside frame, no close-up, no portrait, no crop; describe the complete outfit and body pose. Preserve character traits, clothing, action and setting, but resolve conflicting shot wording in favor of the required framing. Never change the requested medium or style. For anime/manga, specify unmistakable hand-drawn 2D Japanese anime art, clean ink lineart, stylized anime facial proportions, expressive illustrated eyes, cel shading and drawn backgrounds. Avoid photography vocabulary. Do not invent details. Return only the final prompt in English."
     : "Você é editor e engenheiro de prompts. Melhore o texto do usuário para ficar claro, natural, completo e bem estruturado, preservando intenção, tom, personalidade e todos os detalhes importantes. Não invente fatos nem mude o sentido. Retorne somente a versão revisada, sem introdução ou explicações.";
   const providers = availableProviders();
   if (!providers.length) return res.status(503).json({ error: "Configure um provedor de IA no servidor." });
@@ -291,7 +291,8 @@ app.post("/api/generate-image", async (req, res) => {
     return res.status(429).json({ error: "Você atingiu o limite diário de " + DAILY_IMAGE_LIMIT + " imagens. Tente novamente amanhã.", quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: 0 } });
   }
 
-  const fullPrompt = "IMPORTANT: THE SELECTED ART STYLE AND FRAMING OVERRIDE ANY CONFLICTING WORDS IN THE DESCRIPTION.\n" + selectedStyle.directive + "\n" + framing + "\nCharacter description (preserve the character identity, appearance, clothing, pose and setting): " + prompt + "\n\nFRAMING LOCK: " + framing + "\nSTYLE LOCK: " + selectedStyle.label + ".\nAVOID THESE STYLES AND FEATURES: " + selectedStyle.avoid + ". Do not blend styles. The requested art style must be obvious at first glance.";
+  const fullBodyLock = clean(req.body?.framing, 20) === "full" ? "DISTANT FULL-LENGTH SHOT, NOT A CLOSE-UP. Show the complete character at a distance, with head, torso, hips, both legs and both shoes visible simultaneously. Fit the full silhouette inside the image with clear space above the head and beneath the shoes. Never fill the frame with only the face or upper body." : "";
+  const fullPrompt = "MANDATORY COMPOSITION: " + framing + "\\n" + fullBodyLock + "\\nMANDATORY ART STYLE: " + selectedStyle.directive + "\\nCharacter description: " + prompt + "\\nFINAL COMPOSITION CHECK: " + framing + " " + fullBodyLock + "\\nSTYLE LOCK: " + selectedStyle.label + ". AVOID: " + selectedStyle.avoid + ". Do not blend styles.";
   const failures = [];
   try {
     let imageData, mimeType = "image/jpeg", model = "", provider = "";
@@ -305,7 +306,7 @@ app.post("/api/generate-image", async (req, res) => {
             model: process.env.GEMINI_IMAGE_MODEL || "gemini-nano-banana-3",
             input: [{ type: "text", text: fullPrompt }],
             generation_config: { thinking_level: "minimal" },
-            response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: "3:4", image_size: "1K" }
+            response_format: { type: "image", mime_type: "image/jpeg", aspect_ratio: (clean(req.body?.framing, 20) === "full" ? "2:3" : "3:4"), image_size: "1K" }
           }),
           signal: AbortSignal.timeout(90000)
         });
@@ -327,9 +328,11 @@ app.post("/api/generate-image", async (req, res) => {
       const pollinationsSecret = getPollinationsSecret();
       const hasPollinationsKey = Boolean(pollinationsSecret);
       const seed = Math.floor(Math.random() * 2147483647);
+      const imageWidth = 576;
+      const imageHeight = clean(req.body?.framing, 20) === "full" ? 1024 : 768;
       const imageUrl = hasPollinationsKey
-        ? `https://gen.pollinations.ai/image/${encodeURIComponent(fullPrompt)}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=576&height=768&seed=${seed}`
-        : `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=576&height=768&nologo=true&seed=${seed}`;
+        ? `https://gen.pollinations.ai/image/${encodeURIComponent(fullPrompt)}?model=${encodeURIComponent(process.env.POLLINATIONS_IMAGE_MODEL || "tongyi-mai/z-image-turbo")}&width=${imageWidth}&height=${imageHeight}&seed=${seed}`
+        : `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=${imageWidth}&height=${imageHeight}&nologo=true&seed=${seed}`;
       const response = await fetch(imageUrl, {
         headers: hasPollinationsKey ? { "Authorization": `Bearer ${pollinationsSecret}` } : {},
         signal: AbortSignal.timeout(120000)
