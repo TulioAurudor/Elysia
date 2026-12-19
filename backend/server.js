@@ -192,8 +192,70 @@ app.get("/api/image-quota", (req, res) => {
 
 app.post("/api/generate-image", async (req, res) => {
   const prompt = clean(req.body?.prompt, 4500).trim();
-  const styleMap = { anime: "Japanese anime and manga character art", photorealistic: "photorealistic live-action portrait photography", realistic: "natural realistic digital portrait", "semi-realistic": "semi-realistic digital character illustration", "3d": "high-quality stylized 3D animated character render", cartoon: "expressive cartoon character illustration", illustration: "polished digital character illustration", painting: "traditional fine-art painting", comic: "graphic novel and comic-book art", pixel: "pixel art character portrait", watercolor: "delicate watercolor illustration", fantasy: "cinematic fantasy concept art" };
-  const style = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
+  const styleMap = {
+    anime: {
+      label: "2D JAPANESE ANIME / MANGA",
+      directive: "STRICT STYLE REQUIREMENT: Draw this as a hand-drawn 2D Japanese manga/anime illustration, unmistakably anime. Clean expressive ink lineart, stylized anime facial proportions, large illustrated eyes, cel shading, controlled highlights, detailed manga-style hair, drawn shapes and illustrated color palette. It must look like an anime character sheet or a colored manga cover, NOT like a photograph, NOT a real human, NOT 3D, NOT CGI, NOT a live-action portrait.",
+      avoid: "photorealism, realistic skin pores, live action, DSLR photography, 3D render, CGI, realistic human face, photographic lighting"
+    },
+    photorealistic: {
+      label: "PHOTOREALISTIC",
+      directive: "Create a genuinely photorealistic live-action portrait of a real human, natural skin texture, realistic anatomy, photographic lens and lighting.",
+      avoid: "anime, manga, cartoon, illustration, lineart, cel shading, 3D character"
+    },
+    realistic: {
+      label: "REALISTIC DIGITAL PORTRAIT",
+      directive: "Create a realistic digital portrait with natural human anatomy and believable materials, but clearly a digital artwork rather than a camera photograph.",
+      avoid: "anime eyes, manga lineart, cartoon, exaggerated stylization, live-action photography"
+    },
+    "semi-realistic": {
+      label: "SEMI-REALISTIC DIGITAL CHARACTER ART",
+      directive: "Semi-realistic character illustration: painterly digital art, stylized but believable anatomy, expressive designed features, visibly illustrated brushwork. Not a photograph.",
+      avoid: "photorealistic photography, anime manga lineart, flat cartoon, 3D CGI"
+    },
+    "3d": {
+      label: "3D ANIMATED CHARACTER",
+      directive: "Polished 3D animated character render, appealing stylized 3D shapes, dimensional materials, studio-quality 3D lighting. Clearly computer-generated 3D animation, not a photograph.",
+      avoid: "2D manga, hand-drawn lineart, live-action photography"
+    },
+    cartoon: {
+      label: "2D CARTOON",
+      directive: "Bold 2D cartoon illustration, simplified expressive shapes, clean outlines, graphic colors, playful drawn character design. Clearly hand-drawn cartoon art, not realistic.",
+      avoid: "photorealism, realistic skin, photography, 3D CGI, manga screentones"
+    },
+    illustration: {
+      label: "DIGITAL ILLUSTRATION",
+      directive: "High-quality 2D digital character illustration, visible artistic linework, designed shapes, intentional color palette and painterly digital rendering. Not a photograph.",
+      avoid: "photorealism, live action, camera photography"
+    },
+    painting: {
+      label: "TRADITIONAL FINE-ART PAINTING",
+      directive: "Traditional fine-art painting with visible brush strokes, painterly edges, layered pigments and an expressive hand-painted surface. Not a photograph.",
+      avoid: "photorealism, digital camera, 3D render, anime lineart"
+    },
+    comic: {
+      label: "WESTERN COMIC BOOK",
+      directive: "Western comic-book illustration, bold ink contours, dynamic graphic shapes, dramatic comic-book coloring and halftone textures. Clearly drawn sequential art, not a photograph.",
+      avoid: "photorealism, live-action photography, 3D CGI"
+    },
+    pixel: {
+      label: "PIXEL ART",
+      directive: "Authentic pixel art portrait built from visible deliberate square pixels, limited retro color palette, crisp pixel clusters and no smooth gradients. Not a photograph.",
+      avoid: "photorealism, smooth vector art, 3D render, anti-aliased photography"
+    },
+    watercolor: {
+      label: "WATERCOLOR",
+      directive: "Traditional watercolor character portrait, translucent pigment washes, soft bleeding edges, paper texture and delicate hand-painted details. Not a photograph.",
+      avoid: "photorealism, camera photography, 3D CGI, hard vector outlines"
+    },
+    fantasy: {
+      label: "FANTASY CONCEPT ILLUSTRATION",
+      directive: "Epic hand-painted fantasy character concept art, designed costume details, atmospheric illustrated lighting, painterly digital brushwork. Clearly an illustration, not a photograph.",
+      avoid: "photorealistic photography, live action, 3D render"
+    }
+  };
+  const selectedStyle = styleMap[clean(req.body?.style, 40)] || styleMap.anime;
+  const style = selectedStyle.label;
   if (!prompt) return res.status(400).json({ error: "Escreva uma descrição para a imagem." });
 
   const ip = req.ip || req.socket.remoteAddress || "unknown";
@@ -202,7 +264,7 @@ app.post("/api/generate-image", async (req, res) => {
     return res.status(429).json({ error: "Você atingiu o limite diário de " + DAILY_IMAGE_LIMIT + " imagens. Tente novamente amanhã.", quota: { used: usage.count, limit: DAILY_IMAGE_LIMIT, remaining: 0 } });
   }
 
-  const fullPrompt = "Create a polished character portrait for an AI roleplay character. Visual style: " + style + ". Follow this style consistently. " + prompt;
+  const fullPrompt = "IMPORTANT: THE SELECTED ART STYLE OVERRIDES ANY CONFLICTING STYLE WORDS IN THE DESCRIPTION.\n" + selectedStyle.directive + "\nCharacter description (preserve the character identity, appearance, clothing, pose and setting): " + prompt + "\n\nSTYLE LOCK: " + selectedStyle.label + ".\nAVOID THESE STYLES AND FEATURES: " + selectedStyle.avoid + ". Do not blend styles. The requested art style must be obvious at first glance.";
   const failures = [];
   try {
     let imageData, mimeType = "image/jpeg", model = "", provider = "";
