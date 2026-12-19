@@ -30,9 +30,9 @@ const availableProviders = () => [
 ].filter(Boolean);
 
 async function askGemini(messages, system) {
-  const preferred = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
-  // Modelos alternativos que também aceitam a Interactions API.
-  const fallbacks = ["gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  const preferred = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  // Prioriza modelos rápidos; deixa os modelos mais pesados por último.
+  const fallbacks = ["gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-hydrogen"];
   const models = [preferred, ...fallbacks.filter(model => model !== preferred)];
   const conversation = messages.map(m =>
     `${m.role === "assistant" ? "Personagem" : "Usuário"}: ${m.content}`
@@ -54,7 +54,7 @@ async function askGemini(messages, system) {
           store: false,
           generation_config: { temperature: 0.9, max_output_tokens: 900, thinking_level: "low" }
         }),
-        signal: AbortSignal.timeout(45000)
+        signal: AbortSignal.timeout(18000)
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -128,7 +128,7 @@ app.post("/api/chat", async (req, res) => {
     `Você está interpretando o personagem "${clean(character.name, 80) || "Personagem"}".`,
     `Descrição: ${clean(character.description, 500)}`,
     `Personalidade e contexto: ${clean(character.personality, 2500)}`,
-    "Mantenha a personalidade, responda de forma natural e imersiva, sem dizer que é uma IA ou sair do personagem, a menos que seja necessário por segurança. Responda em português brasileiro, acompanhando o idioma do usuário."
+    "Mantenha a personalidade e responda de forma natural, imersiva e direta, sem dizer que é uma IA ou sair do personagem, a menos que seja necessário por segurança. Responda em português brasileiro, acompanhando o idioma do usuário. Em roleplay, escreva ações físicas, gestos, expressões faciais, movimentos, pensamentos e sentimentos entre asteriscos, como *viro meu rosto para ela* ou **sinto meu coração acelerar**. Deixe as falas faladas fora dos asteriscos, em texto normal. Não coloque a resposta inteira entre asteriscos. Use esse formato naturalmente, sem exagerar e sem narrar ações ou pensamentos do usuário."
   ].join("\n");
 
   const providers = availableProviders();
