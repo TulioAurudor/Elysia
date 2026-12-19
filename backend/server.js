@@ -30,37 +30,59 @@ const availableProviders = () => [
 ].filter(Boolean);
 
 async function askGemini(messages, system) {
-  const model = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+  const preferred = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
+  // Modelos alternativos que também aceitam a Interactions API.
+  const fallbacks = ["gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  const models = [preferred, ...fallbacks.filter(model => model !== preferred)];
   const conversation = messages.map(m =>
     `${m.role === "assistant" ? "Personagem" : "Usuário"}: ${m.content}`
   ).join("\n\n");
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": process.env.GEMINI_API_KEY
-    },
-    body: JSON.stringify({
-      model,
-      system_instruction: system,
-      input: conversation,
-      store: false,
-      generation_config: { temperature: 0.9, max_output_tokens: 900 }
-    }),
-    signal: AbortSignal.timeout(45000)
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error?.message || `Gemini Interactions HTTP ${response.status}`);
+  const failures = [];
 
-  const answer = (data.steps || [])
-    .filter(step => step.type === "model_output" || step.type === "text")
-    .flatMap(step => step.content || [])
-    .map(part => part.text || "")
-    .join("")
-    .trim() || data.output_text?.trim();
+  for (const model of models) {
+    try {
+      const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY
+        },
+        body: JSON.stringify({
+          model,
+          system_instruction: system,
+          input: conversation,
+          store: false,
+          generation_config: { temperature: 0.9, max_output_tokens: 900, thinking_level: "low" }
+        }),
+        signal: AbortSignal.timeout(45000)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = data.error?.message || `Gemini Interactions HTTP ${response.status}`;
+        failures.push(`${model}: ${message}`);
+        // Tenta outro modelo em erros de disponibilidade/limite/servidor.
+        if ([408, 429, 500, 502, 503, 504].includes(response.status)) continue;
+        if ([400, 401, 403, 404].includes(response.status)) continue;
+        continue;
+      }
 
-  if (!answer) throw new Error("Gemini Interactions retornou uma resposta vazia.");
-  return answer;
+      const answer = (data.steps || [])
+        .filter(step => step.type === "model_output" || step.type === "text")
+        .flatMap(step => step.content || [])
+        .map(part => part.text || "")
+        .join("")
+        .trim() || data.output_text?.trim();
+
+      if (answer) {
+        console.log(`Gemini respondeu usando ${model}`);
+        return answer;
+      }
+      failures.push(`${model}: resposta vazia`);
+    } catch (error) {
+      failures.push(`${model}: ${clean(error.message, 160)}`);
+    }
+  }
+  throw new Error(`Todos os modelos Gemini falharam: ${failures.join(" | ")}`);
 }
 
 async function askCompatible(provider, messages, system) {
