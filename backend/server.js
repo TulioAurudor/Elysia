@@ -204,3 +204,5 @@ app.post("/api/generate-image", async (req, res) => {
 
 const port = process.env.PORT || 10000;
 app.listen(port, "0.0.0.0", () => console.log(`ELYSIA API listening on ${port}`));
+
+// ELYSIA: refresh Render auto-deploy
