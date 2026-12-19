@@ -1,0 +1,122 @@
+import express from "express";
+
+const app = express();
+app.use(express.json({ limit: "32kb" }));
+
+const allowedOrigins = new Set([
+  "https://elysia-8xac.onrender.com",
+  "http://localhost:5173",
+  "http://localhost:3000"
+]);
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (!origin || allowedOrigins.has(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin || "*");
+    res.setHeader("Vary", "Origin");
+  }
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
+
+app.get("/health", (_req, res) => res.json({ ok: true, service: "elysia-api" }));
+
+const clean = (value, max = 4000) => String(value ?? "").slice(0, max);
+const availableProviders = () => [
+  process.env.GEMINI_API_KEY && "gemini",
+  process.env.GROQ_API_KEY && "groq",
+  process.env.OPENROUTER_API_KEY && "openrouter"
+].filter(Boolean);
+
+async function askGemini(messages, system) {
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const contents = messages.map(m => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: m.content }]
+  }));
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents,
+      generationConfig: { temperature: 0.9, maxOutputTokens: 900 }
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `Gemini HTTP ${response.status}`);
+  const answer = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
+  if (!answer) throw new Error("Gemini retornou uma resposta vazia.");
+  return answer;
+}
+
+async function askCompatible(provider, messages, system) {
+  const isGroq = provider === "groq";
+  const key = isGroq ? process.env.GROQ_API_KEY : process.env.OPENROUTER_API_KEY;
+  const url = isGroq ? "https://api.groq.com/openai/v1/chat/completions" : "https://openrouter.ai/api/v1/chat/completions";
+  const model = isGroq
+    ? (process.env.GROQ_MODEL || "llama-3.3-70b-versatile")
+    : (process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini");
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${key}`,
+      "Content-Type": "application/json",
+      ...(isGroq ? {} : { "HTTP-Referer": "https://elysia-8xac.onrender.com", "X-Title": "ELYSIA" })
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "system", content: system }, ...messages],
+      temperature: 0.9,
+      max_tokens: 900
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `${provider} HTTP ${response.status}`);
+  const answer = data.choices?.[0]?.message?.content?.trim();
+  if (!answer) throw new Error(`${provider} retornou uma resposta vazia.`);
+  return answer;
+}
+
+app.post("/api/chat", async (req, res) => {
+  const character = req.body?.character || {};
+  const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  if (!rawMessages.length) return res.status(400).json({ error: "Envie ao menos uma mensagem." });
+
+  const messages = rawMessages.slice(-20).map(m => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: clean(m.content, 3000)
+  })).filter(m => m.content.trim());
+
+  const system = [
+    `Você está interpretando o personagem "${clean(character.name, 80) || "Personagem"}".`,
+    `Descrição: ${clean(character.description, 500)}`,
+    `Personalidade e contexto: ${clean(character.personality, 2500)}`,
+    "Mantenha a personalidade, responda de forma natural e imersiva, sem dizer que é uma IA ou sair do personagem, a menos que seja necessário por segurança. Responda em português brasileiro, acompanhando o idioma do usuário."
+  ].join("\n");
+
+  const providers = availableProviders();
+  if (!providers.length) return res.status(503).json({
+    error: "A IA ainda não foi configurada. Adicione uma chave Gemini, Groq ou OpenRouter nas variáveis do servidor."
+  });
+
+  const errors = [];
+  for (const provider of providers) {
+    try {
+      const answer = provider === "gemini"
+        ? await askGemini(messages, system)
+        : await askCompatible(provider, messages, system);
+      return res.json({ answer, provider });
+    } catch (error) {
+      errors.push(`${provider}: ${clean(error.message, 180)}`);
+    }
+  }
+  console.error("All AI providers failed:", errors);
+  return res.status(502).json({ error: "Os provedores de IA não responderam. Tente novamente em instantes." });
+});
+
+const port = process.env.PORT || 10000;
+app.listen(port, "0.0.0.0", () => console.log(`ELYSIA API listening on ${port}`));
