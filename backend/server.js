@@ -32,9 +32,9 @@ const availableProviders = () => [
 async function askGemini(messages, system) {
   const preferred = process.env.GEMINI_MODEL || "gemini-3.8-flash";
   // Prioriza modelos rápidos; deixa os modelos mais pesados por último.
-  const fallbacks = ["gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-hydrogen"];
+  const fallbacks = ["gemini-3.5-flash-lite"];
   const models = [preferred, ...fallbacks.filter(model => model !== preferred)];
-  const conversation = messages.map(m =>
+  const conversation = messages.slice(-12).map(m =>
     `${m.role === "assistant" ? "Personagem" : "Usuário"}: ${m.content}`
   ).join("\n\n");
   const failures = [];
@@ -52,9 +52,9 @@ async function askGemini(messages, system) {
           system_instruction: system,
           input: conversation,
           store: false,
-          generation_config: { temperature: 0.9, max_output_tokens: 900, thinking_level: "low" }
+          generation_config: { temperature: 0.9, max_output_tokens: 600, thinking_level: "low" }
         }),
-        signal: AbortSignal.timeout(18000)
+        signal: AbortSignal.timeout(8500)
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -119,9 +119,9 @@ app.post("/api/chat", async (req, res) => {
   const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   if (!rawMessages.length) return res.status(400).json({ error: "Envie ao menos uma mensagem." });
 
-  const messages = rawMessages.slice(-20).map(m => ({
+  const messages = rawMessages.slice(-12).map(m => ({
     role: m.role === "assistant" ? "assistant" : "user",
-    content: clean(m.content, 3000)
+    content: clean(m.content, 1800)
   })).filter(m => m.content.trim());
 
   const system = [
